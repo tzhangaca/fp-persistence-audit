@@ -40,7 +40,7 @@ For development and tests:
 python -m pip install -e '.[test]'
 ```
 
-Python `3.10` through `3.13` is the declared compatibility range.
+Python `3.10` through `3.13` is the declared compatibility range, with NumPy `2.2.x`, pandas `2.3.x` and SciPy `>=1.14,<2`. pandas `3.x` is not supported in this release.
 
 ## Legitimate audit population
 
@@ -226,6 +226,18 @@ Use the repository's `CITATION.cff` metadata when citing this software. The DOI 
 
 ## Version status
 
-Version `0.1.3` is the current generic audit release. It changes documentation and packaging metadata only: statistical calculations, numerical outputs, the result schema and the public API are identical to `0.1.2`, except that the result provenance reports package version `0.1.3`. See [CHANGELOG.md](https://github.com/tzhangaca/fp-persistence-audit/blob/v0.1.3/CHANGELOG.md). Paper-reproduction and RQ2 workflows are not part of this release.
+Version `0.2.0` is the current release. It adds the conditional profile API and CLI described below. The existing `audit()` API, its statistical calculations, numerical outputs and result schema are identical to `0.1.3`, except that the result provenance reports package version `0.2.0`. See [CHANGELOG.md](https://github.com/tzhangaca/fp-persistence-audit/blob/v0.2.0/CHANGELOG.md). Paper-reproduction and RQ2 workflows are not part of this release.
 
-Earlier archived releases remain available: v0.1.2 at [https://doi.org/10.5281/zenodo.23304468](https://doi.org/10.5281/zenodo.23304468) and v0.1.0 at [https://doi.org/10.5281/zenodo.23288629](https://doi.org/10.5281/zenodo.23288629).
+The concept DOI [10.5281/zenodo.23288628](https://doi.org/10.5281/zenodo.23288628) always resolves to the latest archived version. Earlier versions have their own DOIs: v0.1.3 [10.5281/zenodo.24027282](https://doi.org/10.5281/zenodo.24027282), v0.1.2 [10.5281/zenodo.23304468](https://doi.org/10.5281/zenodo.23304468), v0.1.1 [10.5281/zenodo.23289782](https://doi.org/10.5281/zenodo.23289782) and v0.1.0 [10.5281/zenodo.23288629](https://doi.org/10.5281/zenodo.23288629). Zenodo assigns the v0.2.0 version DOI when that release is archived.
+
+### Conditional profile (added in 0.2.0)
+
+The additive `audit_profile(events, flag_columns=[...], context_columns=[...], exposure_edges=(2,5,20))` API reports exact point expectations for reach, repeat coverage (U2), repeat excess-count (E), and pairs, using independent fixed-count random allocation in each stratum. The old `audit` API and its schema are unchanged. The profile API accepts precomputed decisions with unequal flag or FP totals; those are actual operating points, not matched-FP comparisons. Compare on identical event rows.
+
+Required columns are event_id, entity_id, timestamp, label (0 legitimate, 1 fraud), named binary flags and selected context columns. Resolve label maturity, entity linkage, timezone, duplicate attempts, and context construction upstream. The timestamp column may hold datetime values or ISO 8601 strings in mixed forms (date only, with time, `Z` or UTC offsets; naive values are read as UTC); numeric epochs are rejected. Timestamps are validated only: no time band is inferred. Context columns are used jointly; an empty list means an unconditional reference. Exposure is the number of legitimate events per history in the supplied window. Zero-based cohort indices correspond to the configured cutpoints (defaults: 1, 2–4, 5–19, 20+); "all" is an aggregate. Context-by-exposure fixes the FP totals in each context/exposure cell. Movability is the fraction of flagged cohort events in cells with both flagged and unflagged opportunities; a high value does not imply unrestricted movement between entities. Ratios are undefined when expected counts are numerically zero (<=1e-10). No uncertainty intervals or tests are returned. Vary context partitions and inspect mobility before interpreting excess. Outputs are aggregate but sparse outputs may remain sensitive.
+
+Local CLI:
+```sh
+python -m fp_persistence.profile_cli events.csv config.json output_directory
+```
+Example config: `{"flag_columns":["model_a","model_b"],"context_columns":["day","time_band","amount_bin"],"exposure_edges":[2,5,20]}`. The output includes CSV, an input/config receipt and offline HTML. No data is uploaded.

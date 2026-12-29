@@ -2,6 +2,7 @@
 
 from ._version import PACKAGE_VERSION as __version__
 from .public_api import audit, flags_from_scores
+from .profile import audit_profile
 from .public_types import (
     AuditResult,
     AuditStatus,
@@ -19,5 +20,6 @@ __all__ = [
     "FlagSelection",
     "PermutationSpec",
     "audit",
+    "audit_profile",
     "flags_from_scores",
 ]
