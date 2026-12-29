@@ -16,7 +16,6 @@ authors = [
 dependencies = [
   "numpy>=2.2,<2.3",
   "pandas>=2.3,<2.4",
-  "scipy>=1.14,<2",
 ]
 
 [project.urls]

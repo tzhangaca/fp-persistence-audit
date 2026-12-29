@@ -196,3 +196,100 @@ def test_cli_csv_manifest_and_html(tmp_path):
     assert subprocess.run(cmd, capture_output=True).returncode != 0
     config.write_text(json.dumps({"flag_columns": ["a"], "unknown": 1}))
     assert subprocess.run(cmd[:-1] + [str(tmp_path / "out2")], capture_output=True).returncode != 0
+
+
+# --- Large strata, rare flags and small positive expectations (numerical stability) ---
+
+def _entity_rational(parts):
+    """Exact (reach, U2, E, pairs) for one entity with (m, M, K) in each of its strata."""
+    dist = {0: Fraction(1)}
+    for m, a, b in parts:
+        law = {x: Fraction(comb(b, x) * comb(a - b, m - x), comb(a, m))
+               for x in range(min(m, b) + 1) if m - x <= a - b}
+        new = {}
+        for u, p in dist.items():
+            for v, r in law.items():
+                new[u + v] = new.get(u + v, 0) + p * r
+        dist = new
+    return [float(sum(p for u, p in dist.items() if u >= 1)), float(sum(p for u, p in dist.items() if u >= 2)),
+            float(sum(p * max(u - 1, 0) for u, p in dist.items())),
+            float(sum(p * Fraction(u * (u - 1), 2) for u, p in dist.items()))]
+
+
+def _population(strata, targets):
+    """Events for target entities (list of {stratum: m}); every remaining event is its own entity.
+
+    strata: list of (M, K). Flags go first to target events in stratum order, so callers
+    choose K accordingly; only the per-stratum totals matter for the expectations."""
+    e, s, f = [], [], []
+    used = [0] * len(strata)
+    for ent, spec in enumerate(targets):
+        for j, m in spec.items():
+            e += [ent] * m; s += [j] * m; used[j] += m
+    nxt = len(targets)
+    for j, (M, _) in enumerate(strata):
+        rest = M - used[j]
+        e += list(range(nxt, nxt + rest)); s += [j] * rest; nxt += rest
+    e, s = np.array(e), np.array(s)
+    f = np.zeros(len(e), int)
+    for j, (_, K) in enumerate(strata):
+        f[np.flatnonzero(s == j)[:K]] = 1
+    return e, s, f
+
+
+@pytest.mark.parametrize("n", [10_000, 150_000, 1_000_000])
+def test_two_event_entity_in_one_large_stratum(n):
+    # Reviewer case: one entity has two events, all others one; exactly its two events are flagged.
+    e = np.r_[0, 0, np.arange(1, n - 1)]
+    f = np.r_[1, 1, np.zeros(n - 2, int)]
+    got = exact_expectations(e, np.zeros(n, int), f)
+    tiny = 2 / (n * (n - 1))
+    for key in ("U2", "E", "pairs"):
+        assert got[key].sum() == pytest.approx(tiny, rel=1e-8), key
+        assert got[key][0] > 0 and (got[key][1:] == 0).all()
+    assert got["reach"].sum() == pytest.approx(2 - tiny, rel=1e-14)
+    d = pd.DataFrame(dict(event_id=np.arange(n), entity_id=e, timestamp="2026-01-01", label=0, x=f))
+    row = audit_profile(d, flag_columns=["x"]).query("scheme == 'context_whole' and exposure_group == 'all'").iloc[0]
+    for key in ("U2", "E", "pairs"):
+        assert row[key] == 1 and row["ratio_" + key] == pytest.approx(1 / tiny, rel=1e-8)
+
+
+@pytest.mark.parametrize("strata,targets", [
+    # several large strata with rare flags and multi-stratum entities
+    ([(200_000, 3), (1_000_000, 2), (50_000, 1)], [{0: 2, 1: 1, 2: 3}, {0: 1, 1: 1}, {1: 2}]),
+    # one stratum where the entity is certainly flagged (p0 = 0, p1 = 1) plus a rare large stratum
+    ([(3, 3), (1_000_000, 2)], [{0: 1, 1: 1}]),
+    # p0 = 0 with p1 < 1 (M=5, K=3, m=3) plus a rare large stratum
+    ([(5, 3), (500_000, 1)], [{0: 3, 1: 2}]),
+    # two certain strata: U2 = 1 exactly, E = E[X] - 1 from exact integer arithmetic
+    ([(2, 2), (4, 3), (300_000, 1)], [{0: 1, 1: 2, 2: 1}]),
+    # many flags in a large stratum with a long-history entity
+    ([(400_000, 2_000)], [{0: 300}, {0: 2}]),
+])
+def test_large_strata_against_exact_rationals(strata, targets):
+    e, s, f = _population(strata, targets)
+    got = exact_expectations(e, s, f)
+    for ent, spec in enumerate(targets):
+        want = _entity_rational([(m, *strata[j]) for j, m in spec.items()])
+        for k, key in enumerate(METRICS):
+            # Documented bound: U2 and E lose about eps * reach / U2 in the final subtraction.
+            bound = 1e-13 + (1e-14 * want[0] / want[1] if key in ("U2", "E") else 0)
+            assert abs(got[key][ent] - want[k]) <= bound * want[k], (ent, key, got[key][ent], want[k])
+
+
+def test_structural_zero_versus_small_positive():
+    # Entity 0: two events, one flag in its stratum -> U2, E, pairs are structural zeros.
+    # Entity 1: two events in a stratum of 10^6 with two flags -> small but positive.
+    e, s, f = _population([(1_000, 1), (1_000_000, 2)], [{0: 2}, {1: 2}])
+    got = exact_expectations(e, s, f)
+    for key in ("U2", "E", "pairs"):
+        assert got[key][0] == 0.0
+        assert got[key][1] == pytest.approx(2 / (1_000_000 * 999_999), rel=1e-8)
+    d = pd.DataFrame(dict(event_id=np.arange(len(e)), entity_id=e, timestamp="2026-01-01", label=0, x=f, ctx=s))
+    r = audit_profile(d, flag_columns=["x"], context_columns=["ctx"], exposure_edges=[])
+    row = r.query("scheme == 'context_whole'").iloc[0]
+    # A small positive expectation keeps a finite ratio; it is never suppressed by a threshold.
+    assert 0 < row.expected_U2 < 1e-10 and row.ratio_U2 == pytest.approx(row.U2 / row.expected_U2)
+    only_zero = d[d.entity_id == 0].assign(event_id=range(2))
+    z = audit_profile(only_zero.assign(x=[1, 0]), flag_columns=["x"]).iloc[0]
+    assert z.expected_U2 == 0 and z.U2 == 0 and pd.isna(z.ratio_U2)

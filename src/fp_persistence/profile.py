@@ -65,7 +65,11 @@ def audit_profile(events, *, flag_columns, context_columns=(), exposure_edges=(2
                     expected=float(a[metric][mask].sum()); row[metric]=v
                     row['expected_'+metric]=expected
                     row['excess_'+metric]=v-expected
-                    row['ratio_'+metric]=v/expected if expected>1e-10 else None
+                    # The expectation is exactly 0 only for a structural zero (no allocation can
+                    # produce the event); the observed value is then 0 too and the ratio is 0/0.
+                    # Small positive expectations keep their ratio, however large.
+                    if expected==0 and v>0: raise RuntimeError("observed count outside the reference support")
+                    row['ratio_'+metric]=v/expected if expected>0 else None
                 row['movable_flag_fraction']=float(a['movable'][sel].mean()) if sel.any() else None
                 output.append(row)
     return pd.DataFrame(output)
